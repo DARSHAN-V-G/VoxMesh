@@ -1,0 +1,57 @@
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+local.properties
+
+# Python & Notebooks
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Android / Gradle / CMake
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/.idea/
+android/*.iml
+android/app/*.iml
+android/captures/
+*.apk
+*.aab
+*.ap_
+
+# Prebuilt Native Binaries & AARs (download/build via Colab notebooks)
+*.aar
+*.so
+*.a
+android/app/libs/
+android/app/src/main/jniLibs/
+android/app/src/main/cpp/third_party/
+
+# Large ML Models & Datasets (never commit binaries to git)
+*.onnx
+*.bin
+*.pt
+*.pth
+*.safetensors
+*.spm
+*.zip
+*.tar.bz2
+*.tar.gz
+*.tgz
+models/
+datasets/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+*.swp
