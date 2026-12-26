@@ -113,9 +113,13 @@ class MainActivity : ComponentActivity() {
 
                 when (currentScreen) {
                     Screen.ROLE -> RoleSetupScreen(
+                        username = settings.username,
                         selectedRole = settings.role,
                         modelStatus = modelStatus,
                         isModelReady = isModelReady,
+                        onUsernameChange = { name ->
+                            lifecycleScope.launch { settingsStore.setUsername(name) }
+                        },
                         onSelectRole = { role ->
                             lifecycleScope.launch { settingsStore.setRole(role) }
                         },
@@ -234,7 +238,12 @@ class MainActivity : ComponentActivity() {
                         runOnUiThread {
                             callState = state
                             if (state == CallState.CONNECTED) {
-                                webRtcClient?.sendWireMessage(WireMsg.Hello(role = settings.role.code))
+                                webRtcClient?.sendWireMessage(
+                                    WireMsg.Hello(
+                                        role = settings.role.code,
+                                        senderName = settings.username
+                                    )
+                                )
                             }
                         }
                     }
@@ -242,7 +251,8 @@ class MainActivity : ComponentActivity() {
                     override fun onWireMessage(msg: WireMsg) {
                         runOnUiThread {
                             if (msg is WireMsg.Final) {
-                                captions.add(CaptionItem("Peer", msg.tgtText, msg.srcText, isFinal = true))
+                                val peerLabel = msg.senderName.ifBlank { "Peer" }
+                                captions.add(CaptionItem(peerLabel, msg.tgtText, msg.srcText, isFinal = true))
                             }
                         }
                         orchestrator?.onIncomingWireMessage(msg)
@@ -261,8 +271,13 @@ class MainActivity : ComponentActivity() {
                 isRawAudioTestMode = (activeDir == null || manifest == null)
 
                 if (!isRawAudioTestMode && activeDir != null && manifest != null) {
+                    val callSessionId = "call_${resolvedRoom}_${System.currentTimeMillis()}"
                     val orch = PipelineOrchestrator(
                         role = settings.role,
+                        username = settings.username,
+                        roomId = resolvedRoom,
+                        callSessionId = callSessionId,
+                        modelVersion = manifest.version,
                         thermalMonitor = thermalMonitor,
                         benchmarkLogger = benchmarkLogger,
                         onSendWireMsg = { msg -> rtc.sendWireMessage(msg) },

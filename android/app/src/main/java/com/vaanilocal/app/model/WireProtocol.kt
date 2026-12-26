@@ -23,6 +23,7 @@ sealed interface WireMsg {
         override val msgId: String = UUID.randomUUID().toString(),
         override val tsMs: Long = System.currentTimeMillis(),
         val role: String,
+        val senderName: String = "",
         val appVersion: String = "0.1.0",
         val protocolVersion: Int = 1
     ) : WireMsg
@@ -51,6 +52,7 @@ sealed interface WireMsg {
         val tgtLang: String,
         val srcText: String,
         val tgtText: String,
+        val senderName: String = "",
         val speechEndTsMs: Long,
         val asrDoneMs: Long,
         val nmtDoneMs: Long
@@ -64,7 +66,10 @@ sealed interface WireMsg {
         override val tsMs: Long = System.currentTimeMillis(),
         val ackMsgId: String,
         val recvTsMs: Long,
-        val ttsStartTsMs: Long? = null
+        val ttsStartTsMs: Long? = null,
+        val receiverName: String = "",
+        val ttsPrepMs: Long = 0L,
+        val ttsDurationMs: Long = 0L
     ) : WireMsg
 
     @Serializable

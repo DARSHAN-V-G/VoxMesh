@@ -12,21 +12,30 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.vaanilocal.app.model.Role
 
 @Composable
 fun RoleSetupScreen(
+    username: String,
     selectedRole: Role,
     modelStatus: String,
     isModelReady: Boolean,
+    onUsernameChange: (String) -> Unit,
     onSelectRole: (Role) -> Unit,
     onImportZip: () -> Unit,
     onContinue: () -> Unit
 ) {
+    var localName by remember(username) { mutableStateOf(username) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -39,7 +48,19 @@ fun RoleSetupScreen(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(16.dp))
+
+        OutlinedTextField(
+            value = localName,
+            onValueChange = {
+                localName = it
+                onUsernameChange(it)
+            },
+            label = { Text("Your Name / Phone Label") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(12.dp))
 
         Role.entries.forEach { role ->
             val isSelected = role == selectedRole

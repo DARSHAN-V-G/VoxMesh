@@ -1,13 +1,16 @@
 package com.vaanilocal.app.ai
 
+import android.os.SystemClock
 import com.vaanilocal.app.audio.ClauseChunker
 import com.vaanilocal.app.audio.EchoGuard
+import com.vaanilocal.app.bench.BackendTransmissionMetric
 import com.vaanilocal.app.bench.BenchmarkLogger
 import com.vaanilocal.app.bench.ThermalMonitor
 import com.vaanilocal.app.model.Role
 import com.vaanilocal.app.model.WireMsg
 import com.vaanilocal.app.models_mgr.ModelManifest
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -19,6 +22,10 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PipelineOrchestrator(
     private val role: Role,
+    private val username: String,
+    private val roomId: String,
+    private val callSessionId: String,
+    private val modelVersion: String,
     private val thermalMonitor: ThermalMonitor,
     private val benchmarkLogger: BenchmarkLogger,
     private val onSendWireMsg: (WireMsg) -> Unit,
@@ -26,6 +33,16 @@ class PipelineOrchestrator(
     private val onRemoteCaption: (src: String, tgt: String, isFinal: Boolean) -> Unit,
     private val onPlayTtsPcm: (FloatArray, Int) -> Unit
 ) {
+    private data class PendingOutbound(
+        val uttId: String,
+        val srcText: String,
+        val tgtText: String,
+        val asrMs: Long,
+        val nmtMs: Long,
+        val dcSentElapsedMs: Long
+    )
+
+    private val pendingOutbound = ConcurrentHashMap<String, PendingOutbound>()
     private val vadAsrExecutor = Executors.newSingleThreadExecutor()
     private val nmtExecutor = Executors.newSingleThreadExecutor()
     private val ttsExecutor = Executors.newSingleThreadExecutor()
@@ -113,8 +130,13 @@ class PipelineOrchestrator(
         asrDoneMs: Long
     ) {
         nmtExecutor.execute {
+            val nmtStartElapsed = SystemClock.elapsedRealtime()
             val tgtText = nmtEngine.translate(srcText, beamSize = 1)
+            val nmtDoneElapsed = SystemClock.elapsedRealtime()
             val nmtDoneMs = System.currentTimeMillis()
+            val asrMs = (asrDoneMs - speechEndMs).coerceAtLeast(0L)
+            val nmtMs = (nmtDoneElapsed - nmtStartElapsed).coerceAtLeast(0L)
+
             val msg = WireMsg.Final(
                 seq = seqCounter.incrementAndGet(),
                 uttId = uttId,
@@ -122,9 +144,18 @@ class PipelineOrchestrator(
                 tgtLang = role.tgtLang,
                 srcText = srcText,
                 tgtText = tgtText,
+                senderName = username,
                 speechEndTsMs = speechEndMs,
                 asrDoneMs = asrDoneMs,
                 nmtDoneMs = nmtDoneMs
+            )
+            pendingOutbound[msg.msgId] = PendingOutbound(
+                uttId = uttId,
+                srcText = srcText,
+                tgtText = tgtText,
+                asrMs = asrMs,
+                nmtMs = nmtMs,
+                dcSentElapsedMs = SystemClock.elapsedRealtime()
             )
             onSendWireMsg(msg)
             benchmarkLogger.logOutbound(
@@ -145,20 +176,26 @@ class PipelineOrchestrator(
             is WireMsg.Partial -> onRemoteCaption(msg.srcText, msg.tgtText, false)
             is WireMsg.Final -> {
                 val recvTs = System.currentTimeMillis()
+                val recvElapsed = SystemClock.elapsedRealtime()
                 onRemoteCaption(msg.srcText, msg.tgtText, true)
                 ttsExecutor.execute {
                     val ttsStart = System.currentTimeMillis()
+                    val ttsStartElapsed = SystemClock.elapsedRealtime()
                     echoGuard.setTtsPlaying(true)
                     val pcm = ttsEngine.synthesize(msg.tgtText)
                     onPlayTtsPcm(pcm, ttsEngine.sampleRate)
                     echoGuard.setTtsPlaying(false)
                     val ttsDone = System.currentTimeMillis()
+                    val ttsDoneElapsed = SystemClock.elapsedRealtime()
 
                     onSendWireMsg(
                         WireMsg.Ack(
                             ackMsgId = msg.msgId,
                             recvTsMs = recvTs,
-                            ttsStartTsMs = ttsStart
+                            ttsStartTsMs = ttsStart,
+                            receiverName = username,
+                            ttsPrepMs = (ttsStartElapsed - recvElapsed).coerceAtLeast(0L),
+                            ttsDurationMs = (ttsDoneElapsed - ttsStartElapsed).coerceAtLeast(0L)
                         )
                     )
                     benchmarkLogger.logInbound(
@@ -170,6 +207,35 @@ class PipelineOrchestrator(
                         ttsDoneMs = ttsDone
                     )
                 }
+            }
+            is WireMsg.Ack -> {
+                val ackRecvElapsed = SystemClock.elapsedRealtime()
+                val pending = pendingOutbound.remove(msg.ackMsgId) ?: return
+                val netMs = ((ackRecvElapsed - pending.dcSentElapsedMs) / 2L).coerceAtLeast(0L)
+                val computeMs = pending.asrMs + pending.nmtMs + msg.ttsDurationMs
+                val ttfaMs = pending.asrMs + pending.nmtMs + netMs + msg.ttsPrepMs
+                benchmarkLogger.uploadTransmissionMetric(
+                    BackendTransmissionMetric(
+                        utt_id = pending.uttId,
+                        call_session_id = callSessionId,
+                        room_id = roomId,
+                        model_version = modelVersion,
+                        sender_user = username,
+                        receiver_user = msg.receiverName.ifBlank { "Peer" },
+                        direction = "${role.srcLang.uppercase()}->${role.tgtLang.uppercase()}",
+                        src_text = pending.srcText,
+                        tgt_text = pending.tgtText,
+                        asr_ms = pending.asrMs,
+                        nmt_ms = pending.nmtMs,
+                        net_ms = netMs,
+                        tts_prep_ms = msg.ttsPrepMs,
+                        tts_ms = msg.ttsDurationMs,
+                        compute_ms = computeMs,
+                        ttfa_ms = ttfaMs,
+                        rss_mb = 0L,
+                        thermal_status = 0
+                    )
+                )
             }
             else -> Unit
         }
