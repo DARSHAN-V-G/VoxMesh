@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VoxMesh Benchmark Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --border: #334155; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 24px; background: var(--bg); color: var(--text); }
+    h1, h2, h3 { margin-top: 0; }
+    .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 20px; }
+    .actions { display: flex; gap: 10px; }
+    .btn { background: var(--accent); color: #0f172a; border: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; text-decoration: none; font-size: 14px; }
+    .btn.secondary { background: var(--card); color: var(--text); border: 1px solid var(--border); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .glossary { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+    .glossary-item { background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+    .glossary-item b { color: var(--accent); display: block; margin-bottom: 4px; }
+    .glossary-item span { color: var(--muted); font-size: 13px; line-height: 1.4; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: rgba(56, 189, 248, 0.15); color: var(--accent); }
+    .call-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+    .muted { color: var(--muted); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>VoxMesh Benchmark Dashboard</h1>
+      <div class="muted">MongoDB Call-Grouped Performance &amp; Latency Comparison (Baseline vs. Fine-Tuned)</div>
+    </div>
+    <div class="actions">
+      <button class="btn secondary" onclick="loadData()">Refresh</button>
+      <a class="btn" href="/api/metrics/export?format=csv">Export CSV</a>
+      <a class="btn secondary" href="/api/metrics/export?format=json">Export JSON</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>What Each Metric Measures (Clock-Skew-Free Single-Phone Timing)</h3>
+    <div class="glossary">
+      <div class="glossary-item">
+        <b>ASR Latency (asr_ms)</b>
+        <span>Time from end of speech until Zipformer/Indic-Lekhan finalizes text (includes ~500 ms pause detection + decode tail).</span>
+      </div>
+      <div class="glossary-item">
+        <b>NMT Latency (nmt_ms)</b>
+        <span>Time for on-device CTranslate2 (OPUS-MT INT8) to translate the sentence from source to target language.</span>
+      </div>
+      <div class="glossary-item">
+        <b>Network Delay (net_ms = RTT / 2)</b>
+        <span>Half of the round-trip time measured on the sender's single clock using WebRTC DataChannel Ack (zero clock skew).</span>
+      </div>
+      <div class="glossary-item">
+        <b>TTS Synthesis (tts_ms)</b>
+        <span>Time for Piper VITS on the receiver's phone to synthesize and play the translated speech.</span>
+      </div>
+      <div class="glossary-item">
+        <b>Total TTFA (ttfa_ms)</b>
+        <span>Time To First Audio: total delay from when the speaker stops talking until the listener starts hearing the translation.</span>
+      </div>
+      <div class="glossary-item">
+        <b>Memory &amp; Heat (rss_mb / thermal)</b>
+        <span>App RAM footprint (totalPss in MB) and Android thermal status (0 = Normal, 2+ = Throttled).</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="summaries" class="grid"></div>
+
+  <div class="card">
+    <h3>Average Stage Latency by Model Version (ms)</h3>
+    <canvas id="latencyChart" height="90"></canvas>
+  </div>
+
+  <div id="callsContainer"></div>
+
+  <script>
+    let chartInstance = null;
+
+    async function loadData() {
+      const res = await fetch('/api/metrics');
+      const data = await res.json();
+      renderSummaries(data.summaries || []);
+      renderChart(data.summaries || []);
+      renderCalls(data.calls || []);
+    }
+
+    function renderSummaries(summaries) {
+      const el = document.getElementById('summaries');
+      if (!summaries.length) {
+        el.innerHTML = '<div class="card">No benchmark calls recorded yet. Turn on <b>Developer Benchmark Mode</b> in VoxMesh Settings during a call.</div>';
+        return;
+      }
+      el.innerHTML = summaries.map(s => `
+        <div class="card">
+          <div class="pill">${s.model_version}</div>
+          <h2 style="margin: 8px 0 4px 0;">${s.avg_ttfa_ms} ms <span class="muted">avg TTFA</span></h2>
+          <div class="muted">${s.total_calls} calls · ${s.total_transmissions} utterances</div>
+          <hr style="border-color: var(--border); margin: 10px 0;" />
+          <div class="muted">ASR: <b>${s.avg_asr_ms} ms</b> · NMT: <b>${s.avg_nmt_ms} ms</b> · Net: <b>${s.avg_net_ms} ms</b></div>
+          <div class="muted">TTS: <b>${s.avg_tts_ms} ms</b> · P50/P95: <b>${s.p50_ttfa_ms}/${s.p95_ttfa_ms} ms</b> · RAM: <b>${s.avg_rss_mb} MB</b></div>
+        </div>
+      `).join('');
+    }
+
+    function renderChart(summaries) {
+      const ctx = document.getElementById('latencyChart').getContext('2d');
+      if (chartInstance) chartInstance.destroy();
+      chartInstance = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: summaries.map(s => s.model_version),
+          datasets: [
+            { label: 'ASR (ms)', data: summaries.map(s => s.avg_asr_ms), backgroundColor: '#38bdf8' },
+            { label: 'NMT (ms)', data: summaries.map(s => s.avg_nmt_ms), backgroundColor: '#a78bfa' },
+            { label: 'Net RTT/2 (ms)', data: summaries.map(s => s.avg_net_ms), backgroundColor: '#34d399' },
+            { label: 'TTS (ms)', data: summaries.map(s => s.avg_tts_ms), backgroundColor: '#fbbf24' }
+          ]
+        },
+        options: {
+          responsive: true,
+          scales: { x: { stacked: true, ticks: { color: '#f8fafc' } }, y: { stacked: true, ticks: { color: '#f8fafc' } } },
+          plugins: { legend: { labels: { color: '#f8fafc' } } }
+        }
+      });
+    }
+
+    function renderCalls(calls) {
+      const container = document.getElementById('callsContainer');
+      if (!calls.length) {
+        container.innerHTML = '';
+        return;
+      }
+      container.innerHTML = calls.map(c => `
+        <div class="card">
+          <div class="call-header">
+            <div>
+              <strong>Room ${c.room_id}</strong> · <span class="pill">${c.model_version}</span>
+              <span class="muted">Participants: ${(c.participants || []).join(' ↔ ')}</span>
+            </div>
+            <div class="muted">${c.started_at || ''} · ${(c.transmissions || []).length} transmissions</div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>From → To</th>
+                <th>Dir</th>
+                <th>Source Text</th>
+                <th>Translated Text</th>
+                <th>ASR</th>
+                <th>NMT</th>
+                <th>Net</th>
+                <th>TTS</th>
+                <th>TTFA</th>
+                <th>RAM</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(c.transmissions || []).map(t => `
+                <tr>
+                  <td><b>${t.sender_user}</b> → <b>${t.receiver_user}</b></td>
+                  <td>${t.direction}</td>
+                  <td>${escapeHtml(t.src_text)}</td>
+                  <td>${escapeHtml(t.tgt_text)}</td>
+                  <td>${t.asr_ms} ms</td>
+                  <td>${t.nmt_ms} ms</td>
+                  <td>${t.net_ms} ms</td>
+                  <td>${t.tts_ms} ms</td>
+                  <td><b>${t.ttfa_ms} ms</b></td>
+                  <td>${t.rss_mb} MB</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `).join('');
+    }
+
+    function escapeHtml(str) {
+      return (str || '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+    }
+
+    loadData();
+  </script>
+</body>
+</html>
